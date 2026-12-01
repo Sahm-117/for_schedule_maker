@@ -15,6 +15,9 @@ export type AbsenceReviewPerson = {
 
 export type AbsenceReviewMoveRow = { id: string; participantId: string; fullName: string; groupName: string | null; movedAt: string; undoUntil?: string };
 
+/** A move to the next cohort by the missed-classes rule: automatic, or by an admin from the missed-classes card. */
+export type NextCohortMove = { movedAt: string; automatic: boolean; movedByName: string | null; groupName: string | null };
+
 export type AbsenceReviewState = {
   open: boolean;
   cohortId?: string;
@@ -40,6 +43,12 @@ export const absenceReviewApi = {
     const { data, error } = await supabase.rpc('absence_review_state', { p_token: getSessionToken() });
     if (error) fail(error.message);
     return (data ?? { open: false }) as AbsenceReviewState;
+  },
+  /** Their latest move to the next cohort by this rule that was not undone (null if none), for the profile. */
+  async participantMove(participantId: string): Promise<NextCohortMove | null> {
+    const { data, error } = await supabase.rpc('participant_next_cohort_move', { p_token: getSessionToken(), p_participant_id: participantId });
+    if (error) fail(error.message);
+    return (data ?? null) as NextCohortMove | null;
   },
   async undo(moveId: string): Promise<void> {
     const { error } = await supabase.rpc('absence_review_undo', { p_token: getSessionToken(), p_move_id: moveId });

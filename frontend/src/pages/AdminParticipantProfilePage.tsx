@@ -6,6 +6,7 @@ import OnboardingStepPills from '../components/OnboardingStepPills';
 import ModalShell from '../components/followups/ModalShell';
 import AdjustJourneyModal from '../components/participants/AdjustJourneyModal';
 import { nextCohortApi } from '../services/nextCohort';
+import { absenceReviewApi, type NextCohortMove } from '../services/absenceReview';
 import {
   buildWeekStats,
   cohortMode,
@@ -57,7 +58,8 @@ import ParticipantAppActivity from '../components/participants/ParticipantAppAct
 import ProfileOverview from '../components/participants/ProfileOverview';
 import RetakingChip from '../components/participants/RetakingChip';
 import FormQuestionBox from '../components/followups/FormQuestionBox';
-import { JOURNEY_STAGES, buildJourney } from '../utils/participantJourney';
+import { JOURNEY_STAGES, NEXT_COHORT_LABEL, buildJourney } from '../utils/participantJourney';
+import { REGISTRATION_STATUS_META } from '../utils/followUps';
 import TourHelpButton from '../components/tour/TourHelpButton';
 import {
   COMPLETION_SCORE_ALL_MEETINGS,
@@ -131,6 +133,8 @@ interface ProfileData {
   /** Their follow-up contact, for the sign-up form question. */
   contact: FollowUpContact | null;
   retakeMatches: RetakeMatch[];
+  /** Their latest missed-classes move to the next cohort (rule 119), when archived. */
+  ruleMove: NextCohortMove | null;
 }
 
 const AdminParticipantProfilePage: React.FC = () => {
@@ -157,7 +161,7 @@ const AdminParticipantProfilePage: React.FC = () => {
         return;
       }
       const cohortId = participant.cohortId;
-      const [health, rules, notes, handovers, flags, referrals, changes, faith, onboarding, wantsToJoin, contact, retakeMatches] = await Promise.all([
+      const [health, rules, notes, handovers, flags, referrals, changes, faith, onboarding, wantsToJoin, contact, retakeMatches, ruleMove] = await Promise.all([
         cohortId ? cohortsApi.getHealth(cohortId).catch(() => null) : Promise.resolve(null),
         settingsApi.getProgrammeRules(),
         participantNotesApi.getForParticipants([participant.id]).then((r) => r.notes).catch(() => []),
@@ -172,6 +176,7 @@ const AdminParticipantProfilePage: React.FC = () => {
         cohortId ? wrapUpApi.getDepartmentsForCohort(cohortId).then((m) => m.get(participant.id) ?? null).catch(() => null) : Promise.resolve(null),
         participant.followUpContactId ? followUpContactsApi.getById(participant.followUpContactId).then((r) => r.contact).catch(() => null) : Promise.resolve(null),
         cohortId ? participantsApi.getRetakeMatches(cohortId).then((m) => m.get(participant.id) ?? []).catch(() => [] as RetakeMatch[]) : Promise.resolve([] as RetakeMatch[]),
+        participant.status === 'ARCHIVED' ? absenceReviewApi.participantMove(participant.id).catch(() => null) : Promise.resolve(null),
       ]);
       const weekIds = health?.weeks.map((w) => w.id) ?? [];
       const [sunday, meeting] = weekIds.length
@@ -184,7 +189,7 @@ const AdminParticipantProfilePage: React.FC = () => {
       const excusals = excusableIds.length
         ? await attendanceExcusalsApi.getForRecords(excusableIds).then((r) => r.excusals).catch(() => [])
         : [];
-      setData({ participant, health, rules, sunday, excusals, meeting, onboarding, faithProject: faith, notes, handovers, flags, referrals, changes, wantsToJoin, contact, retakeMatches });
+      setData({ participant, health, rules, sunday, excusals, meeting, onboarding, faithProject: faith, notes, handovers, flags, referrals, changes, wantsToJoin, contact, retakeMatches, ruleMove });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load this participant.');
     } finally {
@@ -235,6 +240,8 @@ const AdminParticipantProfilePage: React.FC = () => {
       referrals: data.referrals,
       changes: data.changes,
       archived: participant.status === 'ARCHIVED',
+      ruleMove: data.ruleMove ? { at: data.ruleMove.movedAt, automatic: data.ruleMove.automatic, by: data.ruleMove.movedByName } : null,
+      signedUpNextCohort: (participant.followUpStatus ?? data.contact?.registrationStatus) === 'NEXT_COHORT',
     }, (value) => formatDate(value));
     return { cohort, weeks, judged, mode, evaluation, group, journey };
   }, [data, cohorts]);
@@ -267,7 +274,11 @@ const AdminParticipantProfilePage: React.FC = () => {
   };
   const { evaluation, group, journey, weeks, judged, mode, cohort } = derived;
   const archived = participant.status !== 'ACTIVE';
-  const headerPill = archived
+  // Archived because they were moved to the next cohort (by hand or by the missed-classes rule), not withdrawn.
+  const nextCohortStep = journey.find((step) => step.stage === 'NEXT_COHORT') ?? null;
+  const headerPill = nextCohortStep
+    ? { label: NEXT_COHORT_LABEL, cls: REGISTRATION_STATUS_META.NEXT_COHORT.tone }
+    : archived
     ? { label: 'Withdrawn', cls: HEALTH_PILL.neutral }
     : evaluation && judged.length > 0
       ? { label: PERSON_HEALTH_LABEL[evaluation.health], cls: HEALTH_PILL[evaluation.health] }
@@ -311,6 +322,11 @@ const AdminParticipantProfilePage: React.FC = () => {
             <p className="mt-1 text-sm text-gray-500">
               {[participant.cohortName ?? cohort?.name, group?.name ?? participant.groupName ?? 'No group', group?.supportName ? `Support: ${group.supportName}` : null].filter(Boolean).join(' · ')}
             </p>
+            {nextCohortStep && (
+              <p className="mt-1 text-sm font-medium text-sky-700">
+                Moved to the next cohort{nextCohortStep.at ? ` on ${formatDate(nextCohortStep.at)}` : ''}
+              </p>
+            )}
           </div>
           <span className={`rounded-full px-3 py-1 text-xs font-semibold ${headerPill.cls}`}>{headerPill.label}</span>
         </div>
@@ -552,7 +568,7 @@ const AdminParticipantProfilePage: React.FC = () => {
         <h2 className="text-lg font-semibold text-gray-900">Completion and department</h2>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-gray-50 px-4 py-3">
           <p className="text-sm font-semibold text-gray-900">Completion</p>
-          <CompletionStatus evaluation={evaluation} mode={mode} archived={archived} rules={data.rules} />
+          <CompletionStatus evaluation={evaluation} mode={mode} archived={archived} nextCohort={!!nextCohortStep} rules={data.rules} />
         </div>
         <DepartmentHandoff
           participant={participant}
@@ -612,7 +628,8 @@ const AdminParticipantProfilePage: React.FC = () => {
   );
 };
 
-const CompletionStatus: React.FC<{ evaluation: ParticipantEvaluation | null; mode: string | null; archived: boolean; rules: ProgrammeRules }> = ({ evaluation, mode, archived, rules }) => {
+const CompletionStatus: React.FC<{ evaluation: ParticipantEvaluation | null; mode: string | null; archived: boolean; nextCohort: boolean; rules: ProgrammeRules }> = ({ evaluation, mode, archived, nextCohort, rules }) => {
+  if (nextCohort) return <span className="text-sm text-gray-500">Moved to the next cohort</span>;
   if (archived) return <span className="text-sm text-gray-500">Withdrawn</span>;
   const completion = evaluation?.completion;
   if (mode !== 'completed' || !completion) return <span className="text-sm text-gray-500">Assessed when the cohort ends</span>;

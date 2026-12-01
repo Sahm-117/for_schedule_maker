@@ -1198,7 +1198,9 @@ const AdminParticipantsContent: React.FC = () => {
   );
 
   const displayed = useMemo(() => {
-    let ps = participants.filter(onShow);
+    // A search looks through everyone in the cohort, archived and next cohort included, whatever the switches say;
+    // their tag says which they are.
+    let ps = search.trim() ? participants : participants.filter(onShow);
     // Within a group any chosen choice matches; every group that has a choice must match.
     const active = Object.entries(filters).filter(([, choices]) => choices.length > 0);
     if (active.length > 0) ps = ps.filter((p) => active.every(([group, choices]) => choices.some((choice) => fits(group, choice, p))));
@@ -1429,6 +1431,11 @@ const AdminParticipantsContent: React.FC = () => {
   // The little status chips beside a name, shared by the table row and the phone card.
   const renderChips = (p: Participant) => (
     <>
+                        {signUpKey(p) === 'NEXT_COHORT' ? (
+                          <span title="Will join the next cohort." className={`ml-2 inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${REGISTRATION_STATUS_META.NEXT_COHORT.tone}`}>Next cohort</span>
+                        ) : p.status === 'ARCHIVED' && (
+                          <span className="ml-2 inline-flex items-center whitespace-nowrap rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-semibold text-neutral-600">Archived</span>
+                        )}
                         <RetakingChip participant={p} matches={retakeMatches.get(p.id)} onUpdate={canEdit ? (patch) => handleRetakeUpdate(p, patch) : undefined} className="ml-2" />
                         {flagsByParticipant.has(p.id) && (
                           <button
@@ -1687,7 +1694,8 @@ const AdminParticipantsContent: React.FC = () => {
             {/* Phones: one card per person. From tablet size up, the table below. */}
             <ul data-wt="participants-cards" className="divide-y divide-gray-100 overflow-hidden rounded-[22px] bg-white shadow-[0_1px_2px_rgba(17,24,39,0.04),0_8px_24px_-14px_rgba(17,24,39,0.18)] md:hidden">
               {displayed.map((p) => {
-                const registration = p.followUpStatus ? REGISTRATION_STATUS_META[p.followUpStatus] : null;
+                // Will Join Next Cohort shows as the Next cohort tag below instead.
+                const registration = p.followUpStatus && p.followUpStatus !== 'NEXT_COHORT' ? REGISTRATION_STATUS_META[p.followUpStatus] : null;
                 const support = p.groupId ? supportByGroupId.get(p.groupId) : null;
                 const line = [p.groupName, support].filter(Boolean).join(' · ') || (p.phone ? `${isTeenAgeRange(p.ageRange) ? 'Guardian ' : ''}${p.phone}` : 'No group yet');
                 return (

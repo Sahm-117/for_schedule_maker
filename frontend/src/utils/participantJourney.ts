@@ -4,8 +4,9 @@ import type { DepartmentReferral, JourneyStage, ParticipantStageChange } from '.
 // Referred -> Integrated. Each stage is reached from records where possible;
 // a manual "Move journey stage" covers the rest and wins when it's the newest
 // thing that happened, so a mistaken stage can also be moved back.
-// "Next cohort" (rule 141) sits off this ladder: while they are archived and it is
-// the newest manual move, it shows as an extra, current step after the ladder.
+// "Next cohort" (rules 119 and 141) sits off this ladder: while they are archived and
+// were moved there (by hand or by the missed-classes rule), it shows as an extra,
+// current step after the ladder.
 
 export const NEXT_COHORT_LABEL = 'Next cohort';
 
@@ -28,6 +29,10 @@ export interface JourneyEvidence {
   changes: ParticipantStageChange[];
   /** Archived participants keep a "Next cohort" move as their current step. */
   archived?: boolean;
+  /** A move by the missed-classes rule (119): automatic, or by an admin from the missed-classes card. */
+  ruleMove?: { at: string; automatic: boolean; by: string | null } | null;
+  /** Their sign-up says "Will join next cohort", so an archived person with no move on record still shows it. */
+  signedUpNextCohort?: boolean;
 }
 
 export interface JourneyStep {
@@ -72,7 +77,7 @@ export const buildJourney = (evidence: JourneyEvidence, formatDate: (value: stri
   });
 
   const newestChange = [...evidence.changes].sort((a, b) => (a.changedAt < b.changedAt ? 1 : -1))[0] ?? null;
-  const nextCohort = evidence.archived && newestChange?.stage === 'NEXT_COHORT' ? newestChange : null;
+  const nextCohort = nextCohortStep(evidence, newestChange, formatDate);
   const ladderChanges = evidence.changes.filter((c) => c.stage !== 'NEXT_COHORT');
 
   const latestChange = [...ladderChanges].sort((a, b) => (a.changedAt < b.changedAt ? 1 : -1))[0] ?? null;
@@ -111,16 +116,28 @@ export const buildJourney = (evidence: JourneyEvidence, formatDate: (value: stri
       detail: at ? `${detail} · ${formatDate(at)}` : detail,
     };
   });
-  if (!nextCohort) return ladder;
-  const by = `Moved by ${nextCohort.changedByName || 'an admin'}${nextCohort.note ? `: ${nextCohort.note}` : ''}`;
-  return [...ladder, {
-    stage: 'NEXT_COHORT',
-    label: NEXT_COHORT_LABEL,
-    reached: true,
-    current: true,
-    at: nextCohort.changedAt,
-    detail: `${by} · ${formatDate(nextCohort.changedAt)}`,
-  }];
+  return nextCohort ? [...ladder, nextCohort] : ladder;
+};
+
+// While archived: the newest of a hand move (Adjust journey, rule 141) and a missed-classes move (rule 119), or just
+// their "Will join next cohort" sign-up when neither is on record.
+const nextCohortStep = (
+  evidence: JourneyEvidence,
+  newestChange: ParticipantStageChange | null,
+  formatDate: (value: string) => string,
+): JourneyStep | null => {
+  if (!evidence.archived) return null;
+  const manual = newestChange?.stage === 'NEXT_COHORT' ? newestChange : null;
+  const rule = evidence.ruleMove ?? null;
+  const step = (at: string | null, detail: string): JourneyStep => ({
+    stage: 'NEXT_COHORT', label: NEXT_COHORT_LABEL, reached: true, current: true, at, detail: at ? `${detail} · ${formatDate(at)}` : detail,
+  });
+  if (rule && (!manual || rule.at > manual.changedAt)) {
+    return step(rule.at, rule.automatic ? 'Moved automatically after missing 3 classes in a row' : `Moved by ${rule.by || 'an admin'} after missed classes`);
+  }
+  if (manual) return step(manual.changedAt, `Moved by ${manual.changedByName || 'an admin'}${manual.note ? `: ${manual.note}` : ''}`);
+  if (evidence.signedUpNextCohort) return step(null, 'Sign-up set to Will join next cohort');
+  return null;
 };
 
 const DAY_MS = 86400000;
